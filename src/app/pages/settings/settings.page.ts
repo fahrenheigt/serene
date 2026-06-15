@@ -2,6 +2,7 @@ import { Component, inject } from '@angular/core';
 import { IonContent, ViewWillEnter } from '@ionic/angular/standalone';
 import { RouterLink } from '@angular/router';
 import { SettingsService } from '../../services/session.service';
+import { AudioService } from '../../services/audio.service';
 import { Settings } from '../../models/session.model';
 
 interface PickerOption { value: string | number; label: string; }
@@ -32,6 +33,13 @@ interface PickerOption { value: string | number; label: string; }
               <div class="option-text">
                 <div class="option-title">Ambiance par défaut</div>
                 <div class="option-val">{{ soundLabel }}</div>
+              </div>
+              <svg class="chevron" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg>
+            </div>
+            <div class="option" (click)="openChimePicker()">
+              <div class="option-text">
+                <div class="option-title">Son de carillon</div>
+                <div class="option-val">{{ chimeLabel }}</div>
               </div>
               <svg class="chevron" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg>
             </div>
@@ -140,11 +148,33 @@ interface PickerOption { value: string | number; label: string; }
         <button class="name-save" (click)="saveName()">Enregistrer</button>
       </div>
     }
+
+    @if (chimePickerOpen) {
+      <div class="modal-backdrop" (click)="chimePickerOpen = false"></div>
+      <div class="modal-sheet">
+        <div class="modal-title">Son de carillon</div>
+        @for (opt of chimeOptions; track opt.value) {
+          <div class="modal-option chime-row" [class.selected]="opt.value === cfg.chimeStyle"
+            (click)="selectChime('' + opt.value)">
+            <span>{{ opt.label }}</span>
+            <div class="chime-actions">
+              <button class="chime-preview" (click)="previewChime('' + opt.value); $event.stopPropagation()">
+                <svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
+              </button>
+              @if (opt.value === cfg.chimeStyle) {
+                <svg class="check" viewBox="0 0 24 24"><path d="M20 6L9 17l-5-5"/></svg>
+              }
+            </div>
+          </div>
+        }
+      </div>
+    }
   `,
   styleUrls: ['./settings.page.scss'],
 })
 export class SettingsPage implements ViewWillEnter {
   private readonly settingsService = inject(SettingsService);
+  private readonly audio = inject(AudioService);
   cfg: Settings = this.settingsService.current;
 
   picker: { key: string; title: string; options: PickerOption[]; current: string | number } | null = null;
@@ -230,5 +260,34 @@ export class SettingsPage implements ViewWillEnter {
 
   closeName(): void {
     this.nameEditorOpen = false;
+  }
+
+  // --- Chime picker ---
+
+  chimePickerOpen = false;
+  readonly chimeOptions: PickerOption[] = [
+    { value: 'crystal', label: 'Cristal' },
+    { value: 'tibetan', label: 'Bol tibétain' },
+    { value: 'wood', label: 'Bois' },
+    { value: 'wind', label: 'Carillon éolien' },
+    { value: 'bell', label: 'Cloche' },
+  ];
+
+  get chimeLabel(): string {
+    return this.chimeOptions.find(c => c.value === this.cfg.chimeStyle)?.label ?? 'Cristal';
+  }
+
+  openChimePicker(): void {
+    this.chimePickerOpen = true;
+  }
+
+  selectChime(value: string): void {
+    this.settingsService.update({ chimeStyle: value });
+    this.cfg = this.settingsService.current;
+    this.chimePickerOpen = false;
+  }
+
+  previewChime(style: string): void {
+    this.audio.previewChime(style);
   }
 }

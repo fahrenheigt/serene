@@ -20,6 +20,7 @@ export interface Settings {
   breathCycle: number;
   showBreathGuide: boolean;
   userName: string;
+  chimeStyle: string;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -33,4 +34,5 @@ export const DEFAULT_SETTINGS: Settings = {
   breathCycle: 8,
   showBreathGuide: true,
   userName: '',
+  chimeStyle: 'crystal',
 };

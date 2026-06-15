@@ -279,7 +279,7 @@ export class TimerPage implements OnDestroy {
     }
     this.sessionElapsed = 0;
     this.sessionStartTime = new Date().toISOString();
-    this.audio.playChimeUp();
+    this.audio.playChimeUp(this.settings.current.chimeStyle);
     this.audio.play(this.audio.currentSound);
     this.state = 'running';
     this.startBreathCycle();
@@ -340,7 +340,7 @@ export class TimerPage implements OnDestroy {
           this.clearInterval();
           this.stopBreathCycle();
           this.audio.stop();
-          this.audio.playChimeDown();
+          this.audio.playChimeDown(this.settings.current.chimeStyle);
           this.saveSession(true);
         }
       } else {
