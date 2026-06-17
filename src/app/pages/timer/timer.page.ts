@@ -1,9 +1,9 @@
 import { Component, OnDestroy, inject } from '@angular/core';
 import { IonContent } from '@ionic/angular/standalone';
-import { AudioService, AmbientSound } from '../../services/audio.service';
+import { AudioService, LayerId } from '../../services/audio.service';
 import { SessionService, SettingsService } from '../../services/session.service';
 import { PickerStyle } from '../../models/session.model';
-import { SoundPickerComponent } from '../../components/sound-picker/sound-picker.component';
+import { MixerComponent } from '../../components/mixer/mixer.component';
 
 type TimerState = 'idle' | 'preparing' | 'running' | 'paused' | 'completed';
 type TimerMode = 'timer' | 'chrono';
@@ -11,7 +11,7 @@ type TimerMode = 'timer' | 'chrono';
 @Component({
   selector: 'app-timer',
   standalone: true,
-  imports: [IonContent, SoundPickerComponent],
+  imports: [IonContent, MixerComponent],
   template: `
     <header class="page-head compact" [class.hidden]="state === 'running' || state === 'completed' || state === 'preparing'">
       <span class="eyebrow">Session</span>
@@ -96,15 +96,12 @@ type TimerMode = 'timer' | 'chrono';
           @if (settings.current.showSoundPicker) {
           <div class="secondary sound" [class.hidden]="state === 'completed'">
             <div class="section-label">Ambiance</div>
-            <app-sound-picker
-              [active]="audio.currentSound"
-              (select)="selectSound($event)" />
-            <div class="volume-row">
-              <span class="vol-label">Volume</span>
-              <input type="range" class="vol-slider"
-                [value]="audio.volume" min="0" max="1" step="0.05"
-                (input)="audio.setVolume(+$any($event.target).value)" />
-            </div>
+            <app-mixer
+              [composition]="audio.currentComposition()"
+              [masterVolume]="audio.masterVolume"
+              (layerToggle)="onLayerToggle($event)"
+              (layerVolumeChange)="onLayerVolume($event)"
+              (masterVolumeChange)="audio.setMasterVolume($event)" />
           </div>
           }
 
@@ -222,8 +219,18 @@ export class TimerPage implements OnDestroy {
     }
   }
 
-  selectSound(sound: AmbientSound): void {
-    this.audio.play(sound);
+  onLayerToggle(e: { id: LayerId; on: boolean }): void {
+    this.audio.setLayer(e.id, e.on);
+    this.persistComposition();
+  }
+
+  onLayerVolume(e: { id: LayerId; volume: number }): void {
+    this.audio.setLayerVolume(e.id, e.volume);
+    this.persistComposition();
+  }
+
+  private persistComposition(): void {
+    this.settings.update({ defaultComposition: this.audio.currentComposition() });
   }
 
   selectStep(step: number): void {
@@ -280,7 +287,6 @@ export class TimerPage implements OnDestroy {
     this.sessionElapsed = 0;
     this.sessionStartTime = new Date().toISOString();
     this.audio.playChimeUp(this.settings.current.chimeStyle);
-    this.audio.play(this.audio.currentSound);
     this.state = 'running';
     this.startBreathCycle();
     this.tick();
@@ -301,7 +307,6 @@ export class TimerPage implements OnDestroy {
   stop(): void {
     this.clearInterval();
     this.stopBreathCycle();
-    this.audio.stop();
     if (this.sessionElapsed >= 10) {
       this.saveSession(false);
     }
@@ -320,7 +325,7 @@ export class TimerPage implements OnDestroy {
       endTime: new Date().toISOString(),
       duration: this.sessionElapsed,
       completed,
-      sound: this.audio.currentSound,
+      sound: this.audio.activeLayers().join('+') || 'silence',
     });
   }
 
@@ -339,7 +344,6 @@ export class TimerPage implements OnDestroy {
           this.state = 'completed';
           this.clearInterval();
           this.stopBreathCycle();
-          this.audio.stop();
           this.audio.playChimeDown(this.settings.current.chimeStyle);
           this.saveSession(true);
         }

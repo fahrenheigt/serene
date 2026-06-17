@@ -2,15 +2,16 @@ import { Component, inject } from '@angular/core';
 import { IonContent, ViewWillEnter } from '@ionic/angular/standalone';
 import { RouterLink } from '@angular/router';
 import { SettingsService } from '../../services/session.service';
-import { AudioService } from '../../services/audio.service';
-import { Settings } from '../../models/session.model';
+import { AudioService, LayerId } from '../../services/audio.service';
+import { Settings, CompositionLayer } from '../../models/session.model';
+import { MixerComponent } from '../../components/mixer/mixer.component';
 
 interface PickerOption { value: string | number; label: string; }
 
 @Component({
   selector: 'app-settings',
   standalone: true,
-  imports: [IonContent, RouterLink],
+  imports: [IonContent, RouterLink, MixerComponent],
   template: `
     <header class="page-head">
       <span class="eyebrow anim" style="--i:0">Préférences</span>
@@ -29,10 +30,10 @@ interface PickerOption { value: string | number; label: string; }
               </div>
               <svg class="chevron" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg>
             </div>
-            <div class="option" (click)="openPicker('defaultSound', 'Ambiance par défaut', soundOptions)">
+            <div class="option" (click)="defaultMixerOpen = true">
               <div class="option-text">
-                <div class="option-title">Ambiance par défaut</div>
-                <div class="option-val">{{ soundLabel }}</div>
+                <div class="option-title">Composition par défaut</div>
+                <div class="option-val">{{ compositionLabel }}</div>
               </div>
               <svg class="chevron" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg>
             </div>
@@ -169,6 +170,18 @@ interface PickerOption { value: string | number; label: string; }
         }
       </div>
     }
+
+    @if (defaultMixerOpen) {
+      <div class="modal-backdrop" (click)="defaultMixerOpen = false"></div>
+      <div class="modal-sheet">
+        <app-mixer
+          [composition]="cfg.defaultComposition"
+          [inline]="true"
+          [showMaster]="false"
+          (layerToggle)="onDefaultToggle($event)"
+          (layerVolumeChange)="onDefaultVolume($event)" />
+      </div>
+    }
   `,
   styleUrls: ['./settings.page.scss'],
 })
@@ -180,13 +193,6 @@ export class SettingsPage implements ViewWillEnter {
   picker: { key: string; title: string; options: PickerOption[]; current: string | number } | null = null;
 
   readonly durationOptions: PickerOption[] = [5, 10, 15, 20, 30].map(d => ({ value: d, label: `${d} minutes` }));
-  readonly soundOptions: PickerOption[] = [
-    { value: 'silence', label: 'Silence' },
-    { value: 'brown-noise', label: 'Bruit brun' },
-    { value: 'white-noise', label: 'Bruit blanc' },
-    { value: 'rain', label: 'Pluie' },
-    { value: 'ocean', label: 'Océan' },
-  ];
   readonly pickerStyleOptions: PickerOption[] = [
     { value: 'buttons', label: 'Boutons' },
     { value: 'slider', label: 'Curseur' },
@@ -210,10 +216,6 @@ export class SettingsPage implements ViewWillEnter {
 
   ionViewWillEnter(): void {
     this.cfg = this.settingsService.current;
-  }
-
-  get soundLabel(): string {
-    return this.soundOptions.find(s => s.value === this.cfg.defaultSound)?.label ?? 'Silence';
   }
 
   get breathLabel(): string {
@@ -242,6 +244,32 @@ export class SettingsPage implements ViewWillEnter {
 
   closePicker(): void {
     this.picker = null;
+  }
+
+  // --- Default composition ---
+
+  defaultMixerOpen = false;
+
+  get compositionLabel(): string {
+    const n = this.cfg.defaultComposition.length;
+    return n === 0 ? 'Silence' : n === 1 ? '1 son' : `${n} sons`;
+  }
+
+  private setDefaultComposition(comp: CompositionLayer[]): void {
+    this.settingsService.update({ defaultComposition: comp });
+    this.cfg = this.settingsService.current;
+  }
+
+  onDefaultToggle(e: { id: LayerId; on: boolean }): void {
+    const comp = this.cfg.defaultComposition.filter(c => c.id !== e.id);
+    if (e.on) comp.push({ id: e.id, volume: 0.8 });
+    this.setDefaultComposition(comp);
+  }
+
+  onDefaultVolume(e: { id: LayerId; volume: number }): void {
+    const comp = this.cfg.defaultComposition.map(c =>
+      c.id === e.id ? { ...c, volume: e.volume } : c);
+    this.setDefaultComposition(comp);
   }
 
   nameEditorOpen = false;

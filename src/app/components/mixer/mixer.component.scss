@@ -27,7 +27,7 @@
   stroke-width: 1.5;
 }
 
-// --- Modal ---
+// --- Sheet ---
 
 .backdrop {
   position: fixed;
@@ -52,6 +52,18 @@
   animation: sheet-up 0.3s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+// Inline mode (e.g. inside the settings modal): no fixed positioning.
+.sheet.inline {
+  position: static;
+  z-index: auto;
+  border: none;
+  border-radius: 0;
+  padding: 0;
+  max-height: none;
+  background: transparent;
+  animation: none;
+}
+
 .sheet-title {
   font-family: var(--font-serif);
   font-size: 18px;
@@ -60,46 +72,86 @@
   padding: 0 var(--space-1);
 }
 
-.sheet-option {
+.master-row {
   display: flex;
   align-items: center;
-  width: 100%;
-  padding: var(--space-3) var(--space-1);
-  border: none;
-  background: none;
-  color: var(--color-text);
-  cursor: pointer;
-  border-radius: 10px;
-  transition: background var(--motion-fast) var(--motion-ease);
-
-  &.selected { font-weight: 600; }
-  &:active { background: var(--color-border); }
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: 0 var(--space-1) var(--space-4);
+  margin-bottom: var(--space-2);
+  border-bottom: 1px solid var(--color-border);
 }
 
-.option-info {
-  flex: 1;
+.master-label {
+  font-size: 13px;
+  color: var(--color-text-muted);
+  font-family: var(--font-mono);
+  white-space: nowrap;
+}
+
+.master-row input { flex: 1; }
+
+.layer-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-1);
+  border-radius: 10px;
+}
+
+.layer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  border: none;
+  background: none;
+  padding: 0;
+  color: var(--color-text);
+  cursor: pointer;
   text-align: left;
+}
+
+.layer-info {
   display: flex;
   flex-direction: column;
   gap: 2px;
 }
 
-.option-name { font-size: 15px; }
+.layer-name { font-size: 15px; }
 
-.option-desc {
+.layer-desc {
   font-size: 12px;
   color: var(--color-text-muted);
   font-family: var(--font-mono);
 }
 
-.check {
+.toggle {
+  width: 42px;
+  height: 24px;
+  border-radius: 12px;
+  background: var(--color-border);
+  position: relative;
+  flex-shrink: 0;
+  transition: background var(--motion-fast) var(--motion-ease);
+}
+
+.toggle.checked { background: var(--color-accent, var(--color-text)); }
+
+.toggle .knob {
+  position: absolute;
+  top: 3px;
+  left: 3px;
   width: 18px;
   height: 18px;
-  stroke: var(--color-text);
-  fill: none;
-  stroke-width: 2;
-  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--color-surface);
+  transition: transform var(--motion-fast) var(--motion-ease);
 }
+
+.toggle.checked .knob { transform: translateX(18px); }
+
+.layer-vol { width: 100%; }
 
 @keyframes fade-in {
   from { opacity: 0; }

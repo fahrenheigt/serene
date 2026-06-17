@@ -170,8 +170,14 @@ export class SettingsService {
   get current(): Settings { return this.settings$.value; }
 
   async load(): Promise<void> {
-    const data = await this.storage.get<Settings>(SETTINGS_KEY);
-    const merged = { ...DEFAULT_SETTINGS, ...data };
+    const data = await this.storage.get<Partial<Settings> & { defaultSound?: string }>(SETTINGS_KEY);
+    const merged: Settings = { ...DEFAULT_SETTINGS, ...data } as Settings;
+    // Migration: ancien réglage mono `defaultSound` → `defaultComposition`.
+    if (data && 'defaultSound' in data && !data.defaultComposition) {
+      const old = data.defaultSound;
+      merged.defaultComposition = old && old !== 'silence' ? [{ id: old, volume: 0.8 }] : [];
+      delete (merged as Partial<Settings> & { defaultSound?: string }).defaultSound;
+    }
     this.settings$.next(merged);
     this.applyTheme(merged.theme);
   }

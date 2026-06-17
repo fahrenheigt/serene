@@ -1,32 +1,38 @@
 import { Injectable } from '@angular/core';
 
-export type AmbientSound = 'silence' | 'brown-noise' | 'white-noise' | 'rain' | 'ocean' | 'forest' | 'wind' | 'fire';
+export type LayerId =
+  | 'birds' | 'leaves' | 'creek' | 'crickets'
+  | 'rain' | 'ocean' | 'fire' | 'wind'
+  | 'brown-noise' | 'white-noise';
 
-export const AMBIENT_SOUNDS: { id: AmbientSound; label: string; desc: string }[] = [
-  { id: 'silence', label: 'Silence', desc: 'Aucun son' },
-  { id: 'brown-noise', label: 'Bruit brun', desc: 'Grave et enveloppant' },
-  { id: 'white-noise', label: 'Bruit rose', desc: 'Doux et uniforme' },
-  { id: 'rain', label: 'Pluie', desc: 'Gouttelettes et tonnerre' },
-  { id: 'ocean', label: 'Océan', desc: 'Vagues et ressac' },
-  { id: 'forest', label: 'Forêt', desc: 'Oiseaux et feuillage' },
-  { id: 'wind', label: 'Vent', desc: 'Souffles et rafales' },
-  { id: 'fire', label: 'Feu de camp', desc: 'Crépitements et chaleur' },
+export interface LayerInfo { id: LayerId; label: string; desc: string; }
+
+export const LAYERS: LayerInfo[] = [
+  { id: 'birds',       label: 'Oiseaux',      desc: 'Chants d’oiseaux dans les bois' },
+  { id: 'leaves',      label: 'Feuillages',   desc: 'Bruissement léger des feuilles' },
+  { id: 'creek',       label: 'Ruisseau',     desc: 'Filet d’eau au loin' },
+  { id: 'crickets',    label: 'Grillons',     desc: 'Chant de grillons, le soir' },
+  { id: 'rain',        label: 'Pluie',        desc: 'Gouttelettes et averse' },
+  { id: 'ocean',       label: 'Océan',        desc: 'Vagues et ressac' },
+  { id: 'fire',        label: 'Feu de camp',  desc: 'Crépitements de bois' },
+  { id: 'wind',        label: 'Vent',         desc: 'Rafales et souffles' },
+  { id: 'brown-noise', label: 'Bruit brun',   desc: 'Grave et enveloppant' },
+  { id: 'white-noise', label: 'Bruit rose',   desc: 'Doux et uniforme' },
 ];
 
 @Injectable({ providedIn: 'root' })
 export class AudioService {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
-  private nodes: AudioNode[] = [];
-
-  currentSound: AmbientSound = 'silence';
-  volume = 0.5;
+  private layers = new Map<LayerId, { gain: GainNode; nodes: AudioNode[] }>();
+  private volumes = new Map<LayerId, number>();
+  masterVolume = 0.5;
 
   private ensureContext(): AudioContext {
     if (!this.ctx) {
       this.ctx = new AudioContext();
       this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.value = this.volume;
+      this.masterGain.gain.value = this.masterVolume;
       this.masterGain.connect(this.ctx.destination);
     }
     if (this.ctx.state === 'suspended') {
@@ -127,114 +133,163 @@ export class AudioService {
     }
   }
 
-  // --- Ambient playback ---
+  // --- Layer mixer ---
 
-  play(sound: AmbientSound): void {
-    this.stop();
-    this.currentSound = sound;
-    if (sound === 'silence') return;
+  isLayerOn(id: LayerId): boolean { return this.layers.has(id); }
+  layerVolume(id: LayerId): number { return this.volumes.get(id) ?? 0.8; }
+  activeLayers(): LayerId[] { return [...this.layers.keys()]; }
 
+  currentComposition(): { id: LayerId; volume: number }[] {
+    return this.activeLayers().map(id => ({ id, volume: this.layerVolume(id) }));
+  }
+
+  setMasterVolume(v: number): void {
+    this.masterVolume = v;
+    if (this.masterGain) this.masterGain.gain.value = v;
+  }
+
+  setLayer(id: LayerId, on: boolean): void {
+    if (on && !this.layers.has(id)) this.startLayer(id);
+    else if (!on && this.layers.has(id)) this.stopLayer(id);
+  }
+
+  setLayerVolume(id: LayerId, v: number): void {
+    this.volumes.set(id, v);
+    const l = this.layers.get(id);
+    if (l) l.gain.gain.value = v;
+  }
+
+  applyComposition(comp: { id: string; volume: number }[]): void {
+    const wanted = new Set(comp.map(c => c.id));
+    for (const id of this.activeLayers()) {
+      if (!wanted.has(id)) this.stopLayer(id);
+    }
+    for (const c of comp) {
+      const id = c.id as LayerId;
+      if (!LAYERS.some(l => l.id === id)) continue;
+      this.volumes.set(id, c.volume);
+      if (!this.layers.has(id)) this.startLayer(id);
+      else this.setLayerVolume(id, c.volume);
+    }
+  }
+
+  stopAll(): void {
+    for (const id of this.activeLayers()) this.stopLayer(id);
+  }
+
+  private startLayer(id: LayerId): void {
     const ctx = this.ensureContext();
     const sr = ctx.sampleRate;
     const seconds = 45;
-    const bufLen = sr * seconds;
-
-    const buffer = ctx.createBuffer(2, bufLen, sr);
+    const buffer = ctx.createBuffer(2, sr * seconds, sr);
     const L = buffer.getChannelData(0);
     const R = buffer.getChannelData(1);
-
-    switch (sound) {
-      case 'brown-noise': this.genBrownNoise(L, R, sr); break;
-      case 'white-noise': this.genPinkNoise(L, R, sr); break;
-      case 'rain': this.genRain(L, R, sr); break;
-      case 'ocean': this.genOcean(L, R, sr); break;
-      case 'forest': this.genForest(L, R, sr); break;
-      case 'wind': this.genWind(L, R, sr); break;
-      case 'fire': this.genFire(L, R, sr); break;
-    }
-
+    this.generate(id, L, R, sr);
     this.crossfadeLoop(L, sr, 4);
     this.crossfadeLoop(R, sr, 4);
 
     const source = ctx.createBufferSource();
     source.buffer = buffer;
     source.loop = true;
-    this.nodes.push(source);
+    const nodes: AudioNode[] = [source];
 
-    let output: AudioNode = source;
-    output = this.connectFilter(ctx, output, sound);
+    const filtered = this.connectFilter(ctx, source, id, nodes);
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0, ctx.currentTime);
+    gain.gain.linearRampToValueAtTime(this.volumes.get(id) ?? 0.8, ctx.currentTime + 1.5);
+    filtered.connect(gain);
+    gain.connect(this.masterGain!);
+    nodes.push(gain);
 
-    const fadeIn = ctx.createGain();
-    fadeIn.gain.setValueAtTime(0, ctx.currentTime);
-    fadeIn.gain.linearRampToValueAtTime(1, ctx.currentTime + 2.5);
-    output.connect(fadeIn);
-    fadeIn.connect(this.masterGain!);
-    this.nodes.push(fadeIn);
-
+    this.buildLFOs(ctx, id, gain, nodes);
     source.start();
-    this.buildLFOs(ctx, sound);
+    this.layers.set(id, { gain, nodes });
   }
 
-  stop(): void {
-    for (const n of this.nodes) {
+  private stopLayer(id: LayerId): void {
+    const l = this.layers.get(id);
+    if (!l) return;
+    for (const n of l.nodes) {
       try {
         if (n instanceof AudioBufferSourceNode || n instanceof OscillatorNode) n.stop();
         n.disconnect();
       } catch { /* already stopped */ }
     }
-    this.nodes = [];
-    this.currentSound = 'silence';
+    this.layers.delete(id);
   }
 
-  setVolume(v: number): void {
-    this.volume = v;
-    if (this.masterGain) {
-      this.masterGain.gain.value = v;
+  private generate(id: LayerId, L: Float32Array, R: Float32Array, sr: number): void {
+    switch (id) {
+      case 'brown-noise': this.genBrownNoise(L, R, sr); break;
+      case 'white-noise': this.genPinkNoise(L, R, sr); break;
+      case 'rain': this.genRain(L, R, sr); break;
+      case 'ocean': this.genOcean(L, R, sr); break;
+      case 'birds': this.genBirds(L, R, sr); break;
+      case 'leaves': this.genLeaves(L, R, sr); break;
+      case 'creek': this.genCreek(L, R, sr); break;
+      case 'crickets': this.genCrickets(L, R, sr); break;
+      case 'wind': this.genWind(L, R, sr); break;
+      case 'fire': this.genFire(L, R, sr); break;
     }
   }
 
   // --- Filtering ---
 
-  private connectFilter(ctx: AudioContext, input: AudioNode, sound: AmbientSound): AudioNode {
-    switch (sound) {
+  private connectFilter(ctx: AudioContext, input: AudioNode, id: LayerId, nodes: AudioNode[]): AudioNode {
+    switch (id) {
       case 'brown-noise': return this.chain(ctx, input, [
         { type: 'lowpass', freq: 200, q: 0.7 },
         { type: 'peaking', freq: 80, q: 0.5 },
-      ]);
+      ], nodes);
       case 'white-noise': return this.chain(ctx, input, [
         { type: 'lowpass', freq: 2800, q: 0.2 },
         { type: 'highpass', freq: 120, q: 0.2 },
-      ]);
+      ], nodes);
       case 'rain': return this.chain(ctx, input, [
         { type: 'lowpass', freq: 3200, q: 0.3 },
         { type: 'highpass', freq: 120, q: 0.2 },
         { type: 'peaking', freq: 700, q: 0.4 },
-      ]);
+      ], nodes);
       case 'ocean': return this.chain(ctx, input, [
         { type: 'lowpass', freq: 4500, q: 0.4 },
         { type: 'highshelf', freq: 3500, q: 0.7, gain: 2 },
         { type: 'peaking', freq: 100, q: 0.6 },
         { type: 'peaking', freq: 300, q: 0.3 },
-      ]);
-      case 'forest': return this.chain(ctx, input, [
-        { type: 'lowpass', freq: 4000, q: 0.3 },
-        { type: 'highpass', freq: 100, q: 0.2 },
-        { type: 'peaking', freq: 1200, q: 0.4 },
-      ]);
+      ], nodes);
+      case 'birds': return this.chain(ctx, input, [
+        { type: 'lowpass', freq: 6000, q: 0.3 },
+        { type: 'highpass', freq: 200, q: 0.2 },
+      ], nodes);
+      case 'leaves': return this.chain(ctx, input, [
+        { type: 'lowpass', freq: 5000, q: 0.3 },
+        { type: 'highpass', freq: 300, q: 0.3 },
+      ], nodes);
+      case 'creek': return this.chain(ctx, input, [
+        { type: 'lowpass', freq: 7000, q: 0.3 },
+        { type: 'highpass', freq: 250, q: 0.3 },
+      ], nodes);
+      case 'crickets': return this.chain(ctx, input, [
+        { type: 'highpass', freq: 2500, q: 0.4 },
+        { type: 'lowpass', freq: 8000, q: 0.4 },
+      ], nodes);
       case 'wind': return this.chain(ctx, input, [
         { type: 'lowpass', freq: 2600, q: 0.4 },
         { type: 'peaking', freq: 200, q: 0.5 },
-      ]);
+      ], nodes);
       case 'fire': return this.chain(ctx, input, [
         { type: 'lowpass', freq: 5500, q: 0.4 },
         { type: 'highpass', freq: 90, q: 0.3 },
         { type: 'peaking', freq: 2500, q: 0.6, gain: 1 },
-      ]);
+      ], nodes);
       default: return input;
     }
   }
 
-  private chain(ctx: AudioContext, input: AudioNode, filters: { type: BiquadFilterType; freq: number; q: number; gain?: number }[]): AudioNode {
+  private chain(
+    ctx: AudioContext, input: AudioNode,
+    filters: { type: BiquadFilterType; freq: number; q: number; gain?: number }[],
+    nodes: AudioNode[],
+  ): AudioNode {
     let node = input;
     for (const f of filters) {
       const bq = ctx.createBiquadFilter();
@@ -244,47 +299,31 @@ export class AudioService {
       if (f.gain !== undefined) bq.gain.value = f.gain;
       node.connect(bq);
       node = bq;
-      this.nodes.push(bq);
+      nodes.push(bq);
     }
     return node;
   }
 
-  // --- LFOs ---
+  // --- LFOs (per layer, modulating that layer's gain) ---
 
-  private buildLFOs(ctx: AudioContext, sound: AmbientSound): void {
-    // Ocean dynamics (swell + breaking waves) now live in the buffer, so no
-    // periodic master-gain LFO here — it would only add a cyclic pumping.
-    if (sound === 'rain') {
-      this.addLFO(ctx, 0.02, 0.04);
-    }
-    if (sound === 'brown-noise') {
-      this.addLFO(ctx, 0.015, 0.06);
-    }
-    if (sound === 'white-noise') {
-      this.addLFO(ctx, 0.025, 0.05);
-    }
-    if (sound === 'forest') {
-      this.addLFO(ctx, 0.03, 0.08);
-      this.addLFO(ctx, 0.008, 0.04);
-    }
-    // Wind gusting now lives in the buffer (organic, non-periodic), so no
-    // periodic master-gain LFO here — it would only re-add a cyclic swell.
-    if (sound === 'fire') {
-      this.addLFO(ctx, 0.04, 0.1);
-      this.addLFO(ctx, 0.015, 0.06);
-    }
+  private buildLFOs(ctx: AudioContext, id: LayerId, target: GainNode, nodes: AudioNode[]): void {
+    if (id === 'rain') this.addLFO(ctx, 0.02, 0.04, target, nodes);
+    if (id === 'brown-noise') this.addLFO(ctx, 0.015, 0.06, target, nodes);
+    if (id === 'white-noise') this.addLFO(ctx, 0.025, 0.05, target, nodes);
+    if (id === 'leaves') this.addLFO(ctx, 0.03, 0.06, target, nodes);
+    // birds, creek, crickets, ocean, wind, fire: dynamics already in the buffer.
   }
 
-  private addLFO(ctx: AudioContext, freq: number, depth: number): void {
+  private addLFO(ctx: AudioContext, freq: number, depth: number, target: GainNode, nodes: AudioNode[]): void {
     const lfo = ctx.createOscillator();
     const lfoGain = ctx.createGain();
     lfo.type = 'sine';
     lfo.frequency.value = freq;
     lfoGain.gain.value = depth;
     lfo.connect(lfoGain);
-    lfoGain.connect(this.masterGain!.gain);
+    lfoGain.connect(target.gain);
     lfo.start();
-    this.nodes.push(lfo, lfoGain);
+    nodes.push(lfo, lfoGain);
   }
 
   // --- Brown noise ---
@@ -667,29 +706,45 @@ export class AudioService {
     }
   }
 
-  // --- Forest ---
+  // --- Birds (forest base layer) ---
 
-  private genForest(L: Float32Array, R: Float32Array, sr: number): void {
+  private genBirds(L: Float32Array, R: Float32Array, sr: number): void {
     const len = L.length;
-
-    // Layer 1 — ambient bed (very soft brown noise = distant rustling)
-    const bedL = new Float32Array(len);
-    const bedR = new Float32Array(len);
-    this.genBrownNoise(bedL, bedR, sr);
-    this.smooth(bedL, 4);
-    this.smooth(bedR, 4);
-    for (let i = 0; i < len; i++) {
-      L[i] = bedL[i] * 0.2;
-      R[i] = bedR[i] * 0.2;
+    // The session's "cast": a handful of distinct birds, each with a FIXED voice
+    // (species, pitch, distance, position). Calls draw from this cast so the same
+    // individuals recur and answer one another — a coherent ecosystem rather than
+    // a stream of unrelated random tones.
+    const castSize = 4 + Math.floor(Math.random() * 4);
+    const cast: { species: number; base: number; distance: number; pan: number; richness: number }[] = [];
+    for (let i = 0; i < castSize; i++) {
+      cast.push({
+        species: Math.floor(Math.random() * 10),
+        base: 1900 + Math.random() * 1700,
+        distance: Math.random(),
+        pan: Math.random(),
+        richness: 0.6 + Math.random() * 0.8,
+      });
     }
+    // Schedule call events across the buffer; a bird often gets an answer from
+    // another shortly after.
+    const total = len / sr;
+    let t = 0.5 + Math.random() * 2;
+    while (t < total - 5) {
+      const bird = cast[Math.floor(Math.random() * cast.length)];
+      this.addBirdCall(L, R, sr, len, bird, Math.floor(t * sr));
+      if (Math.random() < 0.35) {
+        const other = cast[Math.floor(Math.random() * cast.length)];
+        this.addBirdCall(L, R, sr, len, other, Math.floor((t + 0.6 + Math.random() * 1.2) * sr));
+      }
+      t += 1.5 + Math.random() * 3.5;
+    }
+  }
 
-    // Layer 2 — foliage in a light breeze: a continuous soft shushing that
-    // gently swells and recedes, plus granular flutter of individual leaves.
+  // --- Leaves (light foliage rustle) ---
+
+  private genLeaves(L: Float32Array, R: Float32Array, sr: number): void {
+    const len = L.length;
     const PI2f = 2 * Math.PI;
-
-    // Gentle bidirectional drift around a mostly-constant level. Using a full
-    // sine (not half-rectified) and a high floor keeps the foliage steady
-    // instead of swelling like ocean waves.
     const breeze = [
       { period: 9.7, phase: 0, amp: 0.1 },
       { period: 14.3, phase: 5.2, amp: 0.07 },
@@ -697,85 +752,141 @@ export class AudioService {
     ];
     const breezeAt = (t: number): number => {
       let e = 0.78;
-      for (const g of breeze) {
-        e += Math.sin(((t + g.phase) / g.period) * PI2f) * g.amp;
-      }
+      for (const g of breeze) e += Math.sin(((t + g.phase) / g.period) * PI2f) * g.amp;
       return Math.max(0.45, Math.min(1, e));
     };
-
-    // 2a — continuous leaf bed (smoothed noise softens the harsh hiss, keeps the "shush")
+    // Two noise bands (soft body + finer papery top) with gentle independent
+    // left/right drift, for a living rustle rather than a flat hiss.
     const leafL = new Float32Array(len);
     const leafR = new Float32Array(len);
+    const fineL = new Float32Array(len);
+    const fineR = new Float32Array(len);
     for (let i = 0; i < len; i++) {
       leafL[i] = Math.random() * 2 - 1;
       leafR[i] = Math.random() * 2 - 1;
+      fineL[i] = Math.random() * 2 - 1;
+      fineR[i] = Math.random() * 2 - 1;
     }
     this.smooth(leafL, 2);
     this.smooth(leafR, 2);
+    this.smooth(fineL, 1);
+    this.smooth(fineR, 1);
     for (let i = 0; i < len; i++) {
       const env = breezeAt(i / sr);
-      L[i] += leafL[i] * 0.03 * env;
-      R[i] += leafR[i] * 0.03 * env;
+      const shimL = 0.8 + 0.2 * Math.sin(PI2f * i / (sr * 3.1));
+      const shimR = 0.8 + 0.2 * Math.sin(PI2f * i / (sr * 3.7) + 1.3);
+      L[i] = (leafL[i] * 0.05 + fineL[i] * 0.022) * env * shimL;
+      R[i] = (leafR[i] * 0.05 + fineR[i] * 0.022) * env * shimR;
+    }
+  }
+
+  // --- Creek (distant water trickle) ---
+
+  private genCreek(L: Float32Array, R: Float32Array, sr: number): void {
+    const len = L.length;
+    const PI2 = 2 * Math.PI;
+
+    // 1 — light, bright trickle bed: filtered noise (water filing over rocks),
+    // gently drifting and kept low so the bubbling carries the sound.
+    const bedL = new Float32Array(len);
+    const bedR = new Float32Array(len);
+    for (let i = 0; i < len; i++) {
+      bedL[i] = Math.random() * 2 - 1;
+      bedR[i] = Math.random() * 2 - 1;
+    }
+    this.smooth(bedL, 2);
+    this.smooth(bedR, 2);
+    const drift = new Float32Array(len);
+    let dv = 0.85;
+    for (let i = 0; i < len; i++) {
+      dv += (0.85 - dv) * 0.00002 + (Math.random() * 2 - 1) * 0.0015;
+      dv = Math.max(0.65, Math.min(1, dv));
+      drift[i] = dv;
+    }
+    this.smooth(drift, 1);
+    for (let i = 0; i < len; i++) {
+      L[i] = bedL[i] * 0.018 * drift[i];
+      R[i] = bedR[i] * 0.018 * drift[i];
     }
 
-    // 2b — leaf flutter (tiny noise grains giving a constant leafy texture)
-    const flutterCount = 5000 + Math.floor(Math.random() * 3000);
-    for (let f = 0; f < flutterCount; f++) {
-      const pos = Math.floor(Math.random() * (len - 400));
-      const env = breezeAt(pos / sr);
-      if (Math.random() > env) continue;
-      const grainLen = 30 + Math.floor(Math.random() * 120);
-      const amp = (0.005 + Math.random() * 0.008) * env;
+    // 2 — dense bubbling: countless little water resonances across the spectrum
+    // (deep "glou", mid burbles, high tinkles). Each is a short sine "blip" whose
+    // pitch RISES — the real acoustic signature of a water bubble / drip — softly
+    // windowed. Their overlap makes a lively brook running over stones.
+    const bubbles = 2600 + Math.floor(Math.random() * 1200);
+    for (let b = 0; b < bubbles; b++) {
+      const pos = Math.floor(Math.random() * (len - 4000));
+      const band = Math.random();
+      const freq = band < 0.25 ? 250 + Math.random() * 350    // deep glug
+                 : band < 0.7  ? 700 + Math.random() * 900    // burble
+                 :               1600 + Math.random() * 2200; // high tinkle
+      const blen = Math.floor((0.008 + Math.random() * 0.025) * sr);
+      const fEnd = freq * (1.1 + Math.random() * 0.3);        // rises in pitch
+      const amp = (0.004 + Math.random() * 0.006) * (band < 0.25 ? 1.2 : band < 0.7 ? 1 : 0.7);
       const pan = Math.random();
-      for (let j = 0; j < grainLen; j++) {
-        const ge = Math.sin((j / grainLen) * Math.PI);
-        const n = (Math.random() * 2 - 1) * amp * ge;
+      let phase = 0;
+      for (let j = 0; j < blen && pos + j < len; j++) {
+        const p = j / blen;
+        const env = Math.sin(p * Math.PI);
+        phase += PI2 * (freq + (fEnd - freq) * p) / sr;
+        const n = Math.sin(phase) * amp * env;
         L[pos + j] += n * pan;
         R[pos + j] += n * (1 - pan);
       }
     }
-
-    // Layer 3 — birdsong (varied species with smooth frequency glides)
-    const birdCount = 18 + Math.floor(Math.random() * 12);
-    for (let b = 0; b < birdCount; b++) {
-      this.addBirdCall(L, R, sr, len);
-    }
-
-    // Layer 4 — distant creek (very subtle continuous trickle)
-    const creekL = new Float32Array(len);
-    const creekR = new Float32Array(len);
-    for (let i = 0; i < len; i++) {
-      creekL[i] = Math.random() * 2 - 1;
-      creekR[i] = Math.random() * 2 - 1;
-    }
-    this.smooth(creekL, 2);
-    this.smooth(creekR, 2);
-    for (let i = 0; i < len; i++) {
-      const env = 0.5 + 0.5 * Math.sin(2 * Math.PI * i / (sr * 8.3));
-      L[i] += creekL[i] * 0.02 * env;
-      R[i] += creekR[i] * 0.02 * env;
-    }
   }
 
   // Emit one bird call: pick a species, then place its phrase of syllables.
-  private addBirdCall(L: Float32Array, R: Float32Array, sr: number, len: number): void {
-    const pos = Math.floor(Math.random() * (len - sr * 2));
-    const pan = Math.random();
-    const amp = 0.024 + Math.random() * 0.022;
-    // Keep the fundamental mostly under the forest low-pass (4 kHz) for softness.
-    const base = 1900 + Math.random() * 1700;
-    const species = Math.floor(Math.random() * 8);
-    let offset = 0;
+  private addBirdCall(
+    L: Float32Array, R: Float32Array, sr: number, len: number,
+    bird: { species: number; base: number; distance: number; pan: number; richness: number },
+    at: number,
+  ): void {
+    // This bird's fixed voice, with only tiny per-call variation, so the same
+    // individual stays recognisable through the session.
+    const distance = bird.distance;
+    const amp = 0.012 + 0.04 * (1 - distance);
+    const richness = bird.richness;
+    const base = bird.base * (0.98 + Math.random() * 0.04);
+    const species = bird.species;
 
+    // Render the whole call dry and mono into a scratch buffer; it gets mixed
+    // into the forest (with reflections) at the end for a sense of space.
+    const callMax = Math.floor(sr * 3.5);
+    const cM = new Float32Array(callMax);
+    let offset = 0;
     const place = (
       durSec: number, a: number, freqAt: (p: number) => number,
-      opts: { vibratoRate?: number; vibratoDepth?: number; harmonic2?: number; harmonic3?: number; attack?: number },
+      opts: { vibratoRate?: number; vibratoDepth?: number; harmonic2?: number; harmonic3?: number; attack?: number; swell?: boolean },
     ): void => {
       const dur = Math.floor(durSec * sr);
-      this.renderSyllable(L, R, sr, len, pos + offset, dur, a, pan, freqAt, opts);
+      const tuned = {
+        ...opts,
+        harmonic2: (opts.harmonic2 ?? 0) * richness,
+        harmonic3: (opts.harmonic3 ?? 0) * richness,
+      };
+      this.renderSyllable(cM, cM, sr, callMax, offset, dur, a, 0.5, freqAt, tuned);
       offset += dur;
     };
     const gap = (sec: number): void => { offset += Math.floor(sec * sr); };
+    // A short bright "tchik" — a high resonator rung by noise (not a sine), for
+    // dry non-melodic calls (chips, chatter) that real birds also make.
+    const chip = (durSec: number, a: number, freq: number, r: number): void => {
+      const dur = Math.floor(durSec * sr);
+      const w = 2 * Math.PI * freq / sr;
+      const a1 = 2 * r * Math.cos(w);
+      const a2 = -r * r;
+      const norm = (1 - r) * a;
+      const exc = Math.floor(0.003 * sr);
+      let y1 = 0, y2 = 0;
+      for (let j = 0; j < dur && offset + j < callMax; j++) {
+        const x = j < exc ? (Math.random() * 2 - 1) : 0;
+        const y = a1 * y1 + a2 * y2 + x;
+        y2 = y1; y1 = y;
+        cM[offset + j] += y * norm;
+      }
+      offset += dur;
+    };
 
     switch (species) {
       case 0: { // Whistle — smooth arched or gliding pure notes
@@ -827,17 +938,21 @@ export class AudioService {
         }
         break;
       }
-      case 5: { // Descending cascade — fluid tumbling phrase (blackbird/wren-like)
-        const notes = 4 + Math.floor(Math.random() * 4);
-        let f = base * (1 + Math.random() * 0.2);
+      case 5: { // Descending whinny — a fast trill tumbling DOWN in pitch as a
+        // series of distinct short notes (screech-owl / woodpecker whinny). A
+        // continuous glide sounds like a synth sweep; discrete tumbling notes,
+        // each organic, sound like a real bird.
+        const notes = 9 + Math.floor(Math.random() * 9);
+        const ratio = 0.4 + Math.random() * 0.25;        // total descent over the phrase
+        const step = Math.pow(ratio, 1 / notes);
+        let f = base * (1.1 + Math.random() * 0.25);
         for (let n = 0; n < notes; n++) {
-          const fStart = f;
-          const fEnd = f * (0.9 + Math.random() * 0.1);
-          place(0.05 + Math.random() * 0.06, amp,
-            (p) => fStart * (1 + (fEnd / fStart - 1) * p),
-            { vibratoRate: 16, vibratoDepth: 0.015, harmonic2: 0.07, attack: 0.12 });
-          gap(0.02 + Math.random() * 0.03);
-          f *= 0.86 + Math.random() * 0.08;
+          const nf = f;
+          place(0.03 + Math.random() * 0.025, amp * (0.85 + Math.random() * 0.3),
+            (p) => nf * (1 + 0.05 * Math.sin(p * Math.PI)),
+            { harmonic2: 0.1, harmonic3: 0.04, attack: 0.2 });
+          gap(0.012 + Math.random() * 0.022);
+          f *= step * (0.97 + Math.random() * 0.06);     // step down, slightly irregular
         }
         break;
       }
@@ -855,14 +970,34 @@ export class AudioService {
         }
         break;
       }
-      case 7: { // Soft coo — low, mellow notes in a lower register (dove-like)
-        const f0 = 480 + Math.random() * 260;
+      case 7: { // Soft hoot / coo — breathy low swelling notes (owl / dove). The
+        // crescendo–decrescendo swell + hollow (low-harmonic) timbre are what
+        // make a "whoo-OO" sound real rather than a flat organ note.
+        const f0 = base * (0.2 + Math.random() * 0.04);
         const notes = 2 + Math.floor(Math.random() * 2);
         for (let n = 0; n < notes; n++) {
-          place(0.28 + Math.random() * 0.22, amp * 1.1,
-            (p) => f0 * (1 + 0.06 * Math.sin(p * Math.PI)),
-            { vibratoRate: 6, vibratoDepth: 0.01, harmonic2: 0.18, harmonic3: 0.06, attack: 0.3 });
-          gap(0.12 + Math.random() * 0.1);
+          place(0.4 + Math.random() * 0.3, amp * 1.15,
+            (p) => f0 * (1 + 0.08 * Math.sin(p * Math.PI)),
+            { vibratoRate: 7, vibratoDepth: 0.012, harmonic2: 0.1, harmonic3: 0.03, attack: 0.3, swell: true });
+          gap(0.18 + Math.random() * 0.15);
+        }
+        break;
+      }
+      case 8: { // Chip series — short bright "tchik" notes, repeated (sparrow-like)
+        const reps = 3 + Math.floor(Math.random() * 5);
+        const freq = 2800 + Math.random() * 1800;
+        for (let n = 0; n < reps; n++) {
+          chip(0.02 + Math.random() * 0.02, amp * 0.9, freq * (0.92 + Math.random() * 0.16), 0.99 + Math.random() * 0.006);
+          gap(0.08 + Math.random() * 0.14);
+        }
+        break;
+      }
+      case 9: { // Dry rattle — a fast burst of tiny chips (chatter/alarm)
+        const reps = 8 + Math.floor(Math.random() * 12);
+        const freq = 2500 + Math.random() * 1500;
+        for (let n = 0; n < reps; n++) {
+          chip(0.012 + Math.random() * 0.01, amp * 0.7, freq * (0.95 + Math.random() * 0.1), 0.988 + Math.random() * 0.006);
+          gap(0.02 + Math.random() * 0.025);
         }
         break;
       }
@@ -878,6 +1013,44 @@ export class AudioService {
         }
       }
     }
+
+    // Mix the dry call + a few darker, time-spread forest reflections into the
+    // main buffer — the reverberant space is what makes the bird sound real.
+    const usedLen = Math.min(offset + Math.floor(sr * 0.3), callMax);
+    if (usedLen <= 0) return;
+    // Distance dulls the highs of the dry call (far birds lose brightness).
+    const dryCoeff = 0.35 + 0.65 * (1 - distance);
+    let dc = 0;
+    for (let j = 0; j < usedLen; j++) {
+      dc += dryCoeff * (cM[j] - dc);
+      cM[j] = dc;
+    }
+    const cLP = new Float32Array(usedLen);
+    let lp = 0;
+    for (let j = 0; j < usedLen; j++) {
+      lp += 0.25 * (cM[j] - lp);   // darker copy for the reflections
+      cLP[j] = lp;
+    }
+    const dstPos = Math.max(0, Math.min(at, len - callMax - 1));
+    const callPan = Math.max(0, Math.min(1, bird.pan + (Math.random() - 0.5) * 0.08));
+    for (let j = 0; j < usedLen; j++) {
+      const di = dstPos + j;
+      if (di >= len) break;
+      L[di] += cM[j] * callPan;
+      R[di] += cM[j] * (1 - callPan);
+    }
+    // Farther birds are relatively more reverberant (more reflection vs dry).
+    const reflMul = 1 + distance;
+    for (const r of [{ delay: 0.035, gain: 0.4 }, { delay: 0.09, gain: 0.24 }, { delay: 0.17, gain: 0.14 }, { delay: 0.28, gain: 0.08 }]) {
+      const d = Math.floor(r.delay * sr);
+      const rp = Math.random();
+      for (let j = 0; j < usedLen; j++) {
+        const di = dstPos + d + j;
+        if (di >= len) break;
+        L[di] += cLP[j] * r.gain * reflMul * rp;
+        R[di] += cLP[j] * r.gain * reflMul * (1 - rp);
+      }
+    }
   }
 
   // Synthesize a single bird syllable using a phase accumulator so the pitch
@@ -886,33 +1059,64 @@ export class AudioService {
     L: Float32Array, R: Float32Array, sr: number, len: number,
     pos: number, durSamples: number, amp: number, pan: number,
     freqAt: (p: number) => number,
-    opts: { vibratoRate?: number; vibratoDepth?: number; harmonic2?: number; harmonic3?: number; attack?: number },
+    opts: { vibratoRate?: number; vibratoDepth?: number; harmonic2?: number; harmonic3?: number; attack?: number; swell?: boolean },
   ): void {
     if (pos < 0 || pos + durSamples >= len) return;
-    const { vibratoRate = 0, vibratoDepth = 0, harmonic2 = 0, harmonic3 = 0, attack = 0.15 } = opts;
+    const { vibratoRate = 0, vibratoDepth = 0, harmonic2 = 0, harmonic3 = 0, attack = 0.15, swell = false } = opts;
     const PI2 = 2 * Math.PI;
     let phase = 0;
     let jitter = 0;                              // slow random-walk pitch drift
+    let prevN = 0;                               // for high-passed breath noise
     const vibPhase0 = Math.random() * PI2;       // de-sync vibrato between calls
     const vibFadeIn = 0.25 + Math.random() * 0.2; // vibrato eases in after onset
+    const vibRateDrift = 0.85 + Math.random() * 0.3; // each call's vibrato slightly different
+    const amRate = 18 + Math.random() * 26;       // fast amplitude flutter
+    const amDepth = 0.05 + Math.random() * 0.09;
+    const amPhase0 = Math.random() * PI2;
+    // Fast, fine pitch warble on EVERY note — birds never hold a perfectly steady
+    // pitch, and this is the main cure for the synthetic/"digital" quality.
+    const warbleRate = 24 + Math.random() * 22;
+    const warbleDepth = 0.004 + Math.random() * 0.006;
+    const warblePhase0 = Math.random() * PI2;
+    // Gentle vocal formant (a parallel 2-pole resonance) gives the tone some body
+    // rather than a bare sine; emphasised as the moving pitch crosses it.
+    const formantF = 1800 + Math.random() * 1600;
+    const fr = 0.9;
+    const fa1 = 2 * fr * Math.cos(PI2 * formantF / sr);
+    const fa2 = -fr * fr;
+    let fy1 = 0, fy2 = 0;
     for (let j = 0; j < durSamples; j++) {
       const p = j / durSamples;
       // Eased attack, smooth tapered decay — avoids the clicky/linear edges.
-      const env = p < attack
-        ? Math.sin((p / attack) * Math.PI * 0.5)
-        : Math.pow(1 - (p - attack) / (1 - attack), 1.4);
+      let env = swell
+        ? Math.pow(Math.sin(p * Math.PI), 1.2)   // crescendo–decrescendo (hoot / coo)
+        : (p < attack
+            ? Math.sin((p / attack) * Math.PI * 0.5)
+            : Math.pow(1 - (p - attack) / (1 - attack), 1.4));
+      // Fast amplitude flutter (faded in) — a living shimmer, never dead-steady.
+      env *= 1 + amDepth * Math.min(1, p / 0.2) * Math.sin(amPhase0 + PI2 * amRate * j / sr);
       // Micro-instability: a tiny bounded random walk keeps the pitch organic.
-      jitter += (Math.random() * 2 - 1) * 0.0007;
+      jitter += (Math.random() * 2 - 1) * 0.0009;
       jitter *= 0.995;
       const vibAmt = vibratoDepth > 0 ? vibratoDepth * Math.min(1, p / vibFadeIn) : 0;
-      const vib = 1 + vibAmt * Math.sin(vibPhase0 + PI2 * vibratoRate * j / sr) + jitter;
+      const warble = warbleDepth * Math.sin(warblePhase0 + PI2 * warbleRate * j / sr);
+      const vib = 1 + vibAmt * Math.sin(vibPhase0 + PI2 * vibratoRate * vibRateDrift * j / sr) + jitter + warble;
       phase += PI2 * freqAt(p) * vib / sr;
       // Harmonics are brighter at the attack and mellow toward the tail.
       const hEnv = 0.5 + 0.5 * (1 - p);
       let s = Math.sin(phase);
       if (harmonic2) s += Math.sin(phase * 2) * harmonic2 * hEnv;
       if (harmonic3) s += Math.sin(phase * 3) * harmonic3 * hEnv;
+      // Parallel formant resonance — a subtle vocal body over the pure tone.
+      const fy = fa1 * fy1 + fa2 * fy2 + (1 - fr) * s;
+      fy2 = fy1; fy1 = fy;
+      s += fy * 0.35;
       s *= amp * env;
+      // A breath of high-passed air over the tone — real bird whistles aren't
+      // pure sines; this thin noise gives them life without sounding hissy.
+      const wn = Math.random() * 2 - 1;
+      s += (wn - prevN) * amp * 0.06 * env;
+      prevN = wn;
       L[pos + j] += s * pan;
       R[pos + j] += s * (1 - pan);
     }
@@ -1037,9 +1241,8 @@ export class AudioService {
     this.smooth(flick, 1);
 
     for (let i = 0; i < len; i++) {
-      const f = 0.5 + 0.5 * flick[i];
-      L[i] = bodyL[i] * 0.045 * f;
-      R[i] = bodyR[i] * 0.045 * f;
+      L[i] = bodyL[i] * 0.025;   // steady warmth, no swell (the swell read as wind)
+      R[i] = bodyR[i] * 0.025;
     }
 
     // --- Layer B: crackles — short bright snaps in irregular flurries ---
@@ -1049,28 +1252,104 @@ export class AudioService {
     // Each crackle gets its OWN brightness and decay (via a per-crackle one-pole
     // filter), so the population varies from dull "tok" to bright "tss" instead
     // of being identical white-noise bursts — that uniformity sounded digital.
-    const snap = (pos: number, amp: number): void => {
+    // A single sharp micro-impulse. Its brightness `cb` and pan are passed in so
+    // every tick of one crackle shares the same timbre and spot.
+    const tick = (pos: number, amp: number, cb: number, pan: number): void => {
       if (pos < 1 || pos > len - sr * 0.02) return;
-      const pan = 0.32 + Math.random() * 0.36;
-      const clickLen = 4 + Math.floor(Math.random() * 26);
-      const cb = 0.2 + Math.random() * 0.78;          // timbre: low = dull, high = bright
+      // Same grain variety as the sizzle bed: mostly sharp ticks, some longer
+      // grains with a soft attack — avoids a uniform, digital click.
+      const long = Math.random() < 0.35;
+      const glen = long ? 18 + Math.floor(Math.random() * 50) : 3 + Math.floor(Math.random() * 12);
       const comp = Math.sqrt((2 - cb) / cb);
-      const decay = clickLen * (0.12 + Math.random() * 0.2);
+      const atk = long ? 0.3 : 0;
+      const dec = long ? 0.45 : 0.22;
       let lp = 0;
-      for (let j = 0; j < clickLen; j++) {
+      for (let j = 0; j < glen && pos + j < len; j++) {
+        const p = j / glen;
+        const env = p < atk ? p / atk : Math.exp(-(p - atk) / dec);
         lp += cb * ((Math.random() * 2 - 1) - lp);
-        const n = lp * comp * amp * Math.exp(-j / decay);
+        const n = lp * comp * amp * env;
         L[pos + j] += n * pan;
         R[pos + j] += n * (1 - pan);
       }
     };
-    const emitCrackle = (pos: number, amp: number): void => {
-      snap(pos, amp);
-      // A louder snap often tears with a quick secondary tick.
-      if (amp > 0.08 && Math.random() < 0.5) {
-        snap(pos + 4 + Math.floor(Math.random() * 50), amp * 0.6);
+    // A crackle is a quick STUTTER of micro-ticks (wood fibres tearing in a
+    // rapid roll), not a single click — that roll is what makes it read as
+    // crackling. Bigger crackles roll longer and may leave a faint ember sizzle.
+    // A short woody resonance: a 2-pole resonator rung by a brief NOISE burst.
+    // Because it's noise-excited (not a pure sine) it reads as a wooden "tok",
+    // never a water "bloop" — this woodiness is the strongest naturalness cue.
+    const woodKnock = (pos: number, amp: number, freq: number, pan: number): void => {
+      if (pos < 1 || pos > len - sr * 0.07) return;
+      const w = 2 * Math.PI * freq / sr;
+      const r = 0.96 + Math.random() * 0.03;
+      const a1 = 2 * r * Math.cos(w);
+      const a2 = -r * r;
+      const norm = (1 - r) * amp;
+      let y1 = 0, y2 = 0;
+      const dur = Math.floor(0.06 * sr);
+      for (let j = 0; j < dur && pos + j < len; j++) {
+        const x = j < 30 ? (Math.random() * 2 - 1) : 0;
+        const y = a1 * y1 + a2 * y2 + x;
+        y2 = y1; y1 = y;
+        L[pos + j] += y * norm * pan;
+        R[pos + j] += y * norm * (1 - pan);
       }
     };
+    const emitCrackle = (pos: number, amp: number): void => {
+      if (pos < 1 || pos > len - sr * 0.06) return;
+      const pan = 0.3 + Math.random() * 0.4;
+      const cb = 0.25 + Math.random() * 0.7;          // timbre: low = dull, high = bright
+      const ticks = 1 + Math.floor(Math.random() * (amp > 0.06 ? 5 : 3));
+      let at = pos;
+      for (let t = 0; t < ticks; t++) {
+        tick(at, amp * (0.5 + Math.random() * 0.5) * (1 - t * 0.12), cb, pan);
+        at += 1 + Math.floor(Math.random() * 0.006 * sr);   // 0–6 ms between micro-ticks
+        if (at > len - 200) break;
+      }
+      // Woody resonance — only on the not-too-small crackles, and not too often
+      // (a real fire has relatively few audible "toks").
+      if (amp > 0.04 && Math.random() < 0.28) {
+        const freq = Math.max(120, 150 + Math.random() * 800 - amp * 300);
+        woodKnock(pos, amp * (0.4 + Math.random() * 0.5), freq, pan);
+      }
+      if (amp > 0.07 && Math.random() < 0.4) {
+        const tailLen = Math.floor((0.02 + Math.random() * 0.05) * sr);
+        let lp = 0;
+        for (let j = 0; j < tailLen && pos + j < len; j++) {
+          lp += 0.5 * ((Math.random() * 2 - 1) - lp);
+          const n = lp * amp * 0.12 * Math.exp(-j / (tailLen * 0.4));
+          L[pos + j] += n * pan;
+          R[pos + j] += n * (1 - pan);
+        }
+      }
+    };
+
+    // Continuous combustion sizzle — a dense bed of ember grains, the
+    // ever-present "frying" of a fire. Mixing grain sizes, brightness and attack
+    // (sharp tiny ticks + softer longer "fff" grains, some warm/dark) avoids the
+    // uniform, digital fizz that identical clicks produce. Kept steady (±10%).
+    const sizzleCount = 13000 + Math.floor(Math.random() * 4000);
+    for (let s = 0; s < sizzleCount; s++) {
+      const pos = Math.floor(Math.random() * (len - 4000));
+      const f = 0.9 + 0.1 * flick[pos];
+      const long = Math.random() < 0.4;
+      const glen = long ? 20 + Math.floor(Math.random() * 70) : 3 + Math.floor(Math.random() * 12);
+      const cb = 0.2 + Math.random() * 0.7;
+      const comp = Math.sqrt((2 - cb) / cb);
+      const amp = (long ? 0.0018 + Math.random() * 0.003 : 0.003 + Math.random() * 0.005) * f;
+      const pan = Math.random();
+      const atk = long ? 0.35 : 0;
+      let lp = 0;
+      for (let j = 0; j < glen && pos + j < len; j++) {
+        const p = j / glen;
+        const env = p < atk ? p / atk : Math.exp(-(p - atk) / 0.45);
+        lp += cb * ((Math.random() * 2 - 1) - lp);
+        const n = lp * comp * amp * env;
+        L[pos + j] += n * pan;
+        R[pos + j] += n * (1 - pan);
+      }
+    }
 
     const clusterCount = 35 + Math.floor(Math.random() * 25);
     for (let cl = 0; cl < clusterCount; cl++) {
@@ -1079,16 +1358,16 @@ export class AudioService {
       const spread = (0.03 + Math.random() * 0.2) * sr;
       for (let k = 0; k < inCluster; k++) {
         const pos = center + Math.floor((Math.random() * 2 - 1) * spread);
-        emitCrackle(pos, 0.02 + 0.14 * Math.pow(Math.random(), 2));
+        emitCrackle(pos, 0.04 + 0.24 * Math.pow(Math.random(), 3));
       }
     }
     const bgCrackles = 100 + Math.floor(Math.random() * 80);
     for (let c = 0; c < bgCrackles; c++) {
-      emitCrackle(Math.floor(Math.random() * len), 0.01 + 0.07 * Math.pow(Math.random(), 2));
+      emitCrackle(Math.floor(Math.random() * len), 0.02 + 0.13 * Math.pow(Math.random(), 3));
     }
 
     // --- Layer C: occasional pops — a bright snap plus a low pitched thump ---
-    const popCount = 8 + Math.floor(Math.random() * 8);
+    const popCount = 5 + Math.floor(Math.random() * 6);
     for (let p = 0; p < popCount; p++) {
       const pos = Math.floor(Math.random() * (len - sr));
       emitCrackle(pos, 0.16 + Math.random() * 0.12);
@@ -1106,33 +1385,68 @@ export class AudioService {
         R[pos + j] += n * (1 - pan);
       }
     }
+  }
 
-    // --- Evening crickets — soft, distant, rhythmic chirping (sets the night
-    // ambience and replaces any windy bed). 0–2 voices, each a steady chirp of
-    // a few buzzy high pulses.
-    const cricketVoices = Math.random() < 0.75 ? 1 + Math.floor(Math.random() * 2) : 0;
-    for (let v = 0; v < cricketVoices; v++) {
-      const freq = 4200 + Math.random() * 900;
-      const pan = Math.random();
-      const amp = 0.005 + Math.random() * 0.004;
-      const period = 0.3 + Math.random() * 0.25;
-      const pulses = 3 + Math.floor(Math.random() * 3);
-      let t = Math.random() * period;
+  // --- Crickets (evening chirping) ---
+
+  private genCrickets(L: Float32Array, R: Float32Array, sr: number): void {
+    const len = L.length;
+    // A cast of distinct crickets, each a fixed individual: its own pitch,
+    // position and song type (continuous trill vs rhythmic chirps).
+    const cast = 2 + Math.floor(Math.random() * 3);
+    for (let v = 0; v < cast; v++) {
+      const baseFreq = 3900 + Math.random() * 1300;
+      const pan = (v + Math.random()) / cast;            // spread across the stereo field
+      const amp = 0.025 + Math.random() * 0.05;          // varied intensity (near / far)
+      const trill = Math.random() < 0.15;                 // mostly rhythmic chirpers
+      const pulseGap = 0.014 + Math.random() * 0.01;
+      const pulsesPerChirp = trill ? Infinity : 2 + Math.floor(Math.random() * 4);
+      const chirpGap = 0.35 + Math.random() * 0.45;       // clear silence between chirps
+      // Each pulse is a noise-excited 2-pole resonance — a raspy tonal "zik",
+      // not a pure sine. A touch lower `r` = a bit more rasp.
+      const r = 0.988 + Math.random() * 0.005;
+      const exc = Math.floor((0.0015 + Math.random() * 0.001) * sr);
+
+      // Slow organic drift — a real cricket isn't a perfect clock: its tempo,
+      // loudness and pitch wander gently over time.
+      let rateDrift = 0, lvlDrift = 0, pitchDrift = 0, chirpAccent = 1;
+
+      let t = Math.random() * 0.5;
+      let pulseInChirp = 0;
       while (t * sr < len - sr) {
-        let off = Math.floor(t * sr);
-        for (let k = 0; k < pulses; k++) {
-          const pulseLen = Math.floor((0.006 + Math.random() * 0.004) * sr);
-          let phase = 0;
-          for (let j = 0; j < pulseLen && off + j < len; j++) {
-            const env = Math.sin((j / pulseLen) * Math.PI);
-            phase += 2 * Math.PI * freq / sr;
-            const s = (Math.sin(phase) + Math.sin(phase * 2) * 0.3) * amp * env;
-            L[off + j] += s * pan;
-            R[off + j] += s * (1 - pan);
-          }
-          off += pulseLen + Math.floor((0.008 + Math.random() * 0.005) * sr);
+        const off = Math.floor(t * sr);
+        rateDrift = Math.max(-0.12, Math.min(0.12, rateDrift * 0.99 + (Math.random() * 2 - 1) * 0.004));
+        lvlDrift = Math.max(-0.3, Math.min(0.25, lvlDrift * 0.99 + (Math.random() * 2 - 1) * 0.006));
+        pitchDrift = Math.max(-0.02, Math.min(0.02, pitchDrift * 0.99 + (Math.random() * 2 - 1) * 0.0015));
+
+        // Per-pulse pitch wobble + slow drift (organic, never dead-steady).
+        const freq = baseFreq * (1 + pitchDrift + (Math.random() * 2 - 1) * 0.008);
+        const w = 2 * Math.PI * freq / sr;
+        const a1 = 2 * r * Math.cos(w);
+        const a2 = -r * r;
+
+        // Rhythmic chirps swell in and out; trills stay even (drift carries them).
+        if (pulseInChirp === 0) chirpAccent = 0.7 + Math.random() * 0.55;   // each chirp varies in loudness
+        const chirpEnv = trill ? 1 : 0.55 + 0.45 * Math.sin((pulseInChirp / pulsesPerChirp) * Math.PI);
+        const pulseLen = Math.floor((0.006 + Math.random() * 0.004) * sr);
+        const pamp = amp * (1 + lvlDrift) * chirpAccent * chirpEnv * (0.85 + Math.random() * 0.3) * (1 - r);
+        let y1 = 0, y2 = 0;
+        for (let j = 0; j < pulseLen && off + j < len; j++) {
+          const x = j < exc ? (Math.random() * 2 - 1) : 0;
+          const y = a1 * y1 + a2 * y2 + x;
+          y2 = y1; y1 = y;
+          const env = Math.sin((j / pulseLen) * Math.PI);
+          const s = y * pamp * env;
+          L[off + j] += s * pan;
+          R[off + j] += s * (1 - pan);
         }
-        t += period * (0.9 + Math.random() * 0.2);
+        pulseInChirp++;
+        if (pulseInChirp >= pulsesPerChirp) {
+          pulseInChirp = 0;
+          t += chirpGap * (1 + rateDrift) * (0.95 + Math.random() * 0.1);
+        } else {
+          t += pulseGap * (1 + rateDrift) * (0.95 + Math.random() * 0.1);
+        }
       }
     }
   }

@@ -3,6 +3,7 @@ import { IonApp, IonRouterOutlet } from '@ionic/angular/standalone';
 import { StatusBar } from '@capacitor/status-bar';
 import { Capacitor } from '@capacitor/core';
 import { SessionService, SettingsService } from './services/session.service';
+import { AudioService } from './services/audio.service';
 
 @Component({
   selector: 'app-root',
@@ -12,6 +13,7 @@ import { SessionService, SettingsService } from './services/session.service';
 export class AppComponent implements OnInit {
   private sessionService = inject(SessionService);
   private settingsService = inject(SettingsService);
+  private audio = inject(AudioService);
 
   constructor() {
     if (Capacitor.isNativePlatform()) {
@@ -22,6 +24,7 @@ export class AppComponent implements OnInit {
 
   async ngOnInit(): Promise<void> {
     await this.settingsService.load();
+    this.audio.applyComposition(this.settingsService.current.defaultComposition);
     await this.sessionService.load();
   }
 }

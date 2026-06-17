@@ -9,9 +9,14 @@ export interface Session {
 
 export type PickerStyle = 'buttons' | 'slider';
 
+export interface CompositionLayer {
+  id: string;
+  volume: number;
+}
+
 export interface Settings {
   defaultDuration: number;
-  defaultSound: string;
+  defaultComposition: CompositionLayer[];
   intervalMinutes: number;
   theme: string;
   pickerStyle: PickerStyle;
@@ -25,7 +30,7 @@ export interface Settings {
 
 export const DEFAULT_SETTINGS: Settings = {
   defaultDuration: 10,
-  defaultSound: 'silence',
+  defaultComposition: [{ id: 'birds', volume: 0.8 }],
   intervalMinutes: 0,
   theme: 'dark',
   pickerStyle: 'buttons',
