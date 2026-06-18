@@ -265,8 +265,8 @@ export class AudioService {
         { type: 'highpass', freq: 300, q: 0.3 },
       ], nodes);
       case 'creek': return this.chain(ctx, input, [
-        { type: 'lowpass', freq: 7000, q: 0.3 },
-        { type: 'highpass', freq: 250, q: 0.3 },
+        { type: 'lowpass', freq: 2800, q: 0.3 },
+        { type: 'highpass', freq: 150, q: 0.3 },
       ], nodes);
       case 'crickets': return this.chain(ctx, input, [
         { type: 'highpass', freq: 2500, q: 0.4 },
@@ -786,43 +786,30 @@ export class AudioService {
     const len = L.length;
     const PI2 = 2 * Math.PI;
 
-    // 1 — light, bright trickle bed: filtered noise (water filing over rocks),
-    // gently drifting and kept low so the bubbling carries the sound.
-    const bedL = new Float32Array(len);
-    const bedR = new Float32Array(len);
-    for (let i = 0; i < len; i++) {
-      bedL[i] = Math.random() * 2 - 1;
-      bedR[i] = Math.random() * 2 - 1;
-    }
-    this.smooth(bedL, 2);
-    this.smooth(bedR, 2);
+    // Running water, literally: a DENSE, continuous burble of overlapping water
+    // bubbles (rising-pitch sine "glous"). No broadband noise bed at all — that
+    // continuous hiss was the strange/windy part. The overlap of countless
+    // bubbles is what makes it read as flowing water. Weighted low/mid and
+    // rounded; very few high "tinkle" bubbles.
     const drift = new Float32Array(len);
-    let dv = 0.85;
+    let dv = 0.8;
     for (let i = 0; i < len; i++) {
-      dv += (0.85 - dv) * 0.00002 + (Math.random() * 2 - 1) * 0.0015;
-      dv = Math.max(0.65, Math.min(1, dv));
+      dv += (0.8 - dv) * 0.00002 + (Math.random() * 2 - 1) * 0.0012;
+      dv = Math.max(0.55, Math.min(1, dv));
       drift[i] = dv;
     }
     this.smooth(drift, 1);
-    for (let i = 0; i < len; i++) {
-      L[i] = bedL[i] * 0.018 * drift[i];
-      R[i] = bedR[i] * 0.018 * drift[i];
-    }
 
-    // 2 — dense bubbling: countless little water resonances across the spectrum
-    // (deep "glou", mid burbles, high tinkles). Each is a short sine "blip" whose
-    // pitch RISES — the real acoustic signature of a water bubble / drip — softly
-    // windowed. Their overlap makes a lively brook running over stones.
-    const bubbles = 2600 + Math.floor(Math.random() * 1200);
+    const bubbles = 2800 + Math.floor(Math.random() * 1200);
     for (let b = 0; b < bubbles; b++) {
       const pos = Math.floor(Math.random() * (len - 4000));
       const band = Math.random();
-      const freq = band < 0.25 ? 250 + Math.random() * 350    // deep glug
-                 : band < 0.7  ? 700 + Math.random() * 900    // burble
-                 :               1600 + Math.random() * 2200; // high tinkle
-      const blen = Math.floor((0.008 + Math.random() * 0.025) * sr);
-      const fEnd = freq * (1.1 + Math.random() * 0.3);        // rises in pitch
-      const amp = (0.004 + Math.random() * 0.006) * (band < 0.25 ? 1.2 : band < 0.7 ? 1 : 0.7);
+      const freq = band < 0.45 ? 280 + Math.random() * 280    // low glug
+                 : band < 0.92 ? 560 + Math.random() * 600    // mid burble (the flow body)
+                 :               1100 + Math.random() * 600;  // rare, light high
+      const blen = Math.floor((0.012 + Math.random() * 0.035) * sr);
+      const fEnd = freq * (1.08 + Math.random() * 0.25);      // rises (bubble physics)
+      const amp = (0.0035 + Math.random() * 0.005) * drift[pos] * (band < 0.45 ? 1.1 : band < 0.92 ? 1 : 0.4);
       const pan = Math.random();
       let phase = 0;
       for (let j = 0; j < blen && pos + j < len; j++) {
@@ -1391,62 +1378,68 @@ export class AudioService {
 
   private genCrickets(L: Float32Array, R: Float32Array, sr: number): void {
     const len = L.length;
-    // A cast of distinct crickets, each a fixed individual: its own pitch,
-    // position and song type (continuous trill vs rhythmic chirps).
-    const cast = 2 + Math.floor(Math.random() * 3);
-    for (let v = 0; v < cast; v++) {
-      const baseFreq = 3900 + Math.random() * 1300;
-      const pan = (v + Math.random()) / cast;            // spread across the stereo field
-      const amp = 0.025 + Math.random() * 0.05;          // varied intensity (near / far)
-      const trill = Math.random() < 0.15;                 // mostly rhythmic chirpers
-      const pulseGap = 0.014 + Math.random() * 0.01;
-      const pulsesPerChirp = trill ? Infinity : 2 + Math.floor(Math.random() * 4);
-      const chirpGap = 0.35 + Math.random() * 0.45;       // clear silence between chirps
-      // Each pulse is a noise-excited 2-pole resonance — a raspy tonal "zik",
-      // not a pure sine. A touch lower `r` = a bit more rasp.
-      const r = 0.988 + Math.random() * 0.005;
-      const exc = Math.floor((0.0015 + Math.random() * 0.001) * sr);
+    const total = len / sr;
 
-      // Slow organic drift — a real cricket isn't a perfect clock: its tempo,
-      // loudness and pitch wander gently over time.
-      let rateDrift = 0, lvlDrift = 0, pitchDrift = 0, chirpAccent = 1;
+    // A pool of 2–5 crickets, each a fixed individual (pitch, position, tempo,
+    // chirp shape). Each chirps its "cri cri" on its own loose rhythm, and a chirp
+    // is often — but not always — answered by another cricket a beat later.
+    type Cricket = {
+      freq: number; pan: number; amp: number; r: number; exc: number;
+      pulses: number; pulseGap: number; interval: number;
+    };
+    const cast = 2 + Math.floor(Math.random() * 4);   // 2–5
+    const crickets: Cricket[] = [];
+    for (let i = 0; i < cast; i++) {
+      crickets.push({
+        freq: 3900 + Math.random() * 1300,
+        pan: (i + Math.random()) / cast,               // spread across the field
+        amp: 0.03 + Math.random() * 0.025,             // varied intensity
+        r: 0.988 + Math.random() * 0.005,
+        exc: Math.floor((0.0015 + Math.random() * 0.001) * sr),
+        pulses: 3 + Math.floor(Math.random() * 3),     // 3–5 pulses = one "cri"
+        pulseGap: 0.013 + Math.random() * 0.008,       // buzz rate inside a chirp
+        interval: 0.45 + Math.random() * 0.6,          // time between its chirps
+      });
+    }
 
-      let t = Math.random() * 0.5;
-      let pulseInChirp = 0;
-      while (t * sr < len - sr) {
-        const off = Math.floor(t * sr);
-        rateDrift = Math.max(-0.12, Math.min(0.12, rateDrift * 0.99 + (Math.random() * 2 - 1) * 0.004));
-        lvlDrift = Math.max(-0.3, Math.min(0.25, lvlDrift * 0.99 + (Math.random() * 2 - 1) * 0.006));
-        pitchDrift = Math.max(-0.02, Math.min(0.02, pitchDrift * 0.99 + (Math.random() * 2 - 1) * 0.0015));
-
-        // Per-pulse pitch wobble + slow drift (organic, never dead-steady).
-        const freq = baseFreq * (1 + pitchDrift + (Math.random() * 2 - 1) * 0.008);
+    // Emit one "cri" (a short buzzy chirp) from a cricket at time `atSec`.
+    const emitChirp = (cr: Cricket, atSec: number, accent: number): void => {
+      let off = Math.floor(atSec * sr);
+      for (let k = 0; k < cr.pulses; k++) {
+        if (off < 0 || off >= len - 2000) break;
+        const chirpEnv = cr.pulses > 1 ? 0.55 + 0.45 * Math.sin((k / (cr.pulses - 1)) * Math.PI) : 1;
+        const freq = cr.freq * (1 + (Math.random() * 2 - 1) * 0.01);   // per-pulse wobble
         const w = 2 * Math.PI * freq / sr;
-        const a1 = 2 * r * Math.cos(w);
-        const a2 = -r * r;
-
-        // Rhythmic chirps swell in and out; trills stay even (drift carries them).
-        if (pulseInChirp === 0) chirpAccent = 0.7 + Math.random() * 0.55;   // each chirp varies in loudness
-        const chirpEnv = trill ? 1 : 0.55 + 0.45 * Math.sin((pulseInChirp / pulsesPerChirp) * Math.PI);
+        const a1 = 2 * cr.r * Math.cos(w);
+        const a2 = -cr.r * cr.r;
         const pulseLen = Math.floor((0.006 + Math.random() * 0.004) * sr);
-        const pamp = amp * (1 + lvlDrift) * chirpAccent * chirpEnv * (0.85 + Math.random() * 0.3) * (1 - r);
+        const pamp = cr.amp * accent * chirpEnv * (0.85 + Math.random() * 0.3) * (1 - cr.r);
         let y1 = 0, y2 = 0;
         for (let j = 0; j < pulseLen && off + j < len; j++) {
-          const x = j < exc ? (Math.random() * 2 - 1) : 0;
+          const x = j < cr.exc ? (Math.random() * 2 - 1) : 0;
           const y = a1 * y1 + a2 * y2 + x;
           y2 = y1; y1 = y;
           const env = Math.sin((j / pulseLen) * Math.PI);
           const s = y * pamp * env;
-          L[off + j] += s * pan;
-          R[off + j] += s * (1 - pan);
+          L[off + j] += s * cr.pan;
+          R[off + j] += s * (1 - cr.pan);
         }
-        pulseInChirp++;
-        if (pulseInChirp >= pulsesPerChirp) {
-          pulseInChirp = 0;
-          t += chirpGap * (1 + rateDrift) * (0.95 + Math.random() * 0.1);
-        } else {
-          t += pulseGap * (1 + rateDrift) * (0.95 + Math.random() * 0.1);
+        off += pulseLen + Math.floor(cr.pulseGap * (0.95 + Math.random() * 0.1) * sr);
+      }
+    };
+
+    // Each cricket chirps on its own rhythm; ~45% of chirps get an answer from a
+    // different cricket a short beat later.
+    for (let i = 0; i < cast; i++) {
+      const cr = crickets[i];
+      let t = Math.random() * cr.interval;
+      while (t < total - 1) {
+        emitChirp(cr, t, 0.8 + Math.random() * 0.4);
+        if (cast > 1 && Math.random() < 0.45) {
+          const other = crickets[(i + 1 + Math.floor(Math.random() * (cast - 1))) % cast];
+          emitChirp(other, t + 0.12 + Math.random() * 0.35, 0.7 + Math.random() * 0.3);
         }
+        t += cr.interval * (0.9 + Math.random() * 0.2);
       }
     }
   }
