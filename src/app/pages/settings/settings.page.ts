@@ -3,6 +3,7 @@ import { IonContent, ViewWillEnter } from '@ionic/angular/standalone';
 import { RouterLink } from '@angular/router';
 import { SettingsService } from '../../services/session.service';
 import { AudioService, LayerId } from '../../services/audio.service';
+import { FeedbackService } from '../../services/feedback.service';
 import { Settings, CompositionLayer } from '../../models/session.model';
 import { MixerComponent } from '../../components/mixer/mixer.component';
 
@@ -115,6 +116,13 @@ interface PickerOption { value: string | number; label: string; }
               </div>
               <svg class="chevron" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg>
             </div>
+            <div class="option" (click)="openFeedback()">
+              <div class="option-text">
+                <div class="option-title">Donner mon avis</div>
+                <div class="option-val">Votre avis nous intéresse</div>
+              </div>
+              <svg class="chevron" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg>
+            </div>
           </div>
         </div>
       </div>
@@ -182,12 +190,38 @@ interface PickerOption { value: string | number; label: string; }
           (layerVolumeChange)="onDefaultVolume($event)" />
       </div>
     }
+
+    @if (feedbackOpen) {
+      <div class="modal-backdrop" (click)="closeFeedback()"></div>
+      <div class="modal-sheet">
+        @if (!feedbackSent) {
+          <div class="modal-title">Votre avis nous intéresse</div>
+          <div class="rating-row">
+            @for (s of stars; track s) {
+              <button class="star" [class.on]="s <= feedbackRating" (click)="feedbackRating = s">
+                <svg viewBox="0 0 24 24"><path d="M12 2l2.9 6.3 6.9.6-5.2 4.5 1.6 6.7L12 17.3 5.8 20.7l1.6-6.7L2.2 8.9l6.9-.6z"/></svg>
+              </button>
+            }
+          </div>
+          <textarea class="feedback-input" rows="3"
+            [value]="feedbackMessage"
+            (input)="feedbackMessage = $any($event.target).value"
+            placeholder="Un commentaire ? (facultatif)"></textarea>
+          <button class="name-save" [disabled]="feedbackRating === 0" (click)="sendFeedback()">Envoyer</button>
+        } @else {
+          <div class="modal-title">Merci !</div>
+          <p class="feedback-thanks">Votre avis a bien été enregistré.</p>
+          <button class="name-save" (click)="closeFeedback()">Fermer</button>
+        }
+      </div>
+    }
   `,
   styleUrls: ['./settings.page.scss'],
 })
 export class SettingsPage implements ViewWillEnter {
   private readonly settingsService = inject(SettingsService);
   private readonly audio = inject(AudioService);
+  private readonly feedbackService = inject(FeedbackService);
   cfg: Settings = this.settingsService.current;
 
   picker: { key: string; title: string; options: PickerOption[]; current: string | number } | null = null;
@@ -317,5 +351,30 @@ export class SettingsPage implements ViewWillEnter {
 
   previewChime(style: string): void {
     this.audio.previewChime(style);
+  }
+
+  // --- Feedback ---
+
+  readonly stars = [1, 2, 3, 4, 5];
+  feedbackOpen = false;
+  feedbackSent = false;
+  feedbackRating = 0;
+  feedbackMessage = '';
+
+  openFeedback(): void {
+    this.feedbackRating = 0;
+    this.feedbackMessage = '';
+    this.feedbackSent = false;
+    this.feedbackOpen = true;
+  }
+
+  closeFeedback(): void {
+    this.feedbackOpen = false;
+  }
+
+  async sendFeedback(): Promise<void> {
+    if (this.feedbackRating === 0) return;
+    await this.feedbackService.submit(this.feedbackRating, this.feedbackMessage.trim());
+    this.feedbackSent = true;
   }
 }
